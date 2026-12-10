@@ -7,6 +7,9 @@ import testsRoutes from './testsRoutes.mjs';
 import attemptRoutes from './attemptRoutes.mjs';
 import groupRoutes from './groupRoutes.mjs';
 import materialRoutes from './materialRoutes.mjs';
+import flashcardRoutes from './flashcardRoutes.mjs';
+import paperSheetRoutes from './paperSheetRoutes.mjs';
+import adminRoutes from './adminRoutes.mjs';
 
 const router = express.Router();
 
@@ -25,9 +28,12 @@ router.use('/tests/import', importRoutes);
 // Tesztek
 router.use('/tests', testsRoutes);
 
-// Kitöltések
+// Kitöltések, csoportok, tananyagok, tanulókártyák, papíralapú válaszlapok
 router.use('/attempts', attemptRoutes);
 router.use('/groups', groupRoutes);
 router.use('/materials', materialRoutes);
+router.use('/flashcards', flashcardRoutes);
+router.use('/paper-sheets', paperSheetRoutes);
+router.use('/admin', adminRoutes);
 
 export default router;

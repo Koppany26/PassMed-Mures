@@ -6,7 +6,9 @@ import express from 'express';
 import {
     getCategories,
     getTopics,
+    createTopic,
     getBodyRegions,
+    getBodyProgress,
     updateTopicBodyRegion,
     createCategory,
     getQuestions,
@@ -19,10 +21,12 @@ import { authenticate, authorize } from '../middleware/authMiddleware.mjs';
 
 const router = express.Router();
 
-// Kategóriák
+// Kategóriák és témakörök
 router.get('/categories', getCategories);
 router.get('/topics', getTopics);
+router.post('/topics', authenticate, authorize('TEACHER', 'ADMIN'), createTopic);
 router.get('/body/regions', authenticate, getBodyRegions);
+router.get('/body/progress', authenticate, authorize('STUDENT'), getBodyProgress);
 router.post('/categories', authenticate, authorize('TEACHER', 'ADMIN'), createCategory);
 router.put('/topics/:id/body-region', authenticate, authorize('TEACHER', 'ADMIN'), updateTopicBodyRegion);
 

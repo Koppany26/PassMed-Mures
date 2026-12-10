@@ -15,10 +15,10 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db_drizzle/index.js';
 import { categories, questions, options, topics, questionTopics } from '../db_drizzle/questions.js';
-import { tests, testQuestions } from '../db_drizzle/tests.js';
+import { tests, testQuestions, testScanImports, testScanQuestions, testScanOptions } from '../db_drizzle/tests.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -223,6 +223,92 @@ export const uploadTest = async (req, res) => {
     }
 };
 
+export const uploadScanTest = async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ success: false, message: 'Válassz ki egy képet (JPG/PNG/WEBP) a tesztlapról.' });
+        }
+        const ext = path.extname(req.file.originalname || '').toLowerCase();
+        if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) {
+            return res.status(400).json({ success: false, message: 'Csak JPG, PNG vagy WEBP kép tölthető fel szkenneléshez.' });
+        }
+
+        const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
+        const lines = rawText ? rawText.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0) : [];
+        const parsed = lines.length > 0 ? parseQuestions(lines) : [];
+        const fileUrl = `/uploads/${path.basename(req.file.path)}`;
+
+        // Rögzítjük a test_scan_imports / test_scan_questions / test_scan_options táblákban
+        const scanImport = await db.transaction(async (tx) => {
+            const insertedScan = await tx.insert(testScanImports).values({
+                teacherId: req.user ? req.user.id : null,
+                sourceFileUrl: fileUrl,
+                rawText: rawText || null,
+                status: 'REVIEW_REQUIRED',
+                processedAt: new Date(),
+            }).returning();
+            const scan = insertedScan[0];
+
+            for (let i = 0; i < parsed.length; i++) {
+                const q = parsed[i];
+                const correctCount = q.options.filter(o => o.isCorrect).length;
+                const sq = await tx.insert(testScanQuestions).values({
+                    scanId: scan.id,
+                    questionNumber: q.num || i + 1,
+                    questionText: q.text,
+                    answerType: correctCount > 1 ? 'MULTIPLE' : 'SINGLE',
+                    order: i,
+                }).returning();
+
+                if (q.options.length > 0) {
+                    await tx.insert(testScanOptions).values(q.options.map((opt, idx) => ({
+                        scanQuestionId: sq[0].id,
+                        optionText: opt.text,
+                        isCorrect: opt.isCorrect === true,
+                        order: idx,
+                    })));
+                }
+            }
+            return scan;
+        });
+
+        const token = crypto.randomBytes(14).toString('hex');
+        const initialQuestions = parsed.length > 0
+            ? parsed
+            : [{ num: 1, text: '', options: [
+                { text: '', isCorrect: false },
+                { text: '', isCorrect: false },
+                { text: '', isCorrect: false },
+                { text: '', isCorrect: false },
+            ] }];
+        const rec = {
+            token,
+            scanImportId: scanImport.id,
+            teacherId: req.user ? req.user.id : null,
+            fileName: req.file.originalname,
+            filePath: req.file.path,
+            fileUrl,
+            title: niceTitle(req.file.originalname),
+            description: 'Kép alapján beolvasott teszt',
+            timeLimitMinutes: null,
+            questions: initialQuestions,
+        };
+        imports.set(token, rec);
+
+        return res.status(200).json({
+            success: true,
+            message: parsed.length > 0
+                ? `Kép feltöltve és ${parsed.length} kérdés felismerve! Ellenőrizd az adatokat mentés előtt.`
+                : 'Kép feltöltve! A felismeréshez szerkeszd vagy add meg a kérdéseket az előnézetben.',
+            scanImportId: scanImport.id,
+            preview: toPreview(rec),
+        });
+    } catch (error) {
+        console.error('Képes teszt-beolvasási hiba:', error);
+        return res.status(500).json({ success: false, message: 'A képes tesztlap feldolgozása nem sikerült.' });
+    }
+};
+
 // ==========================
 // 2. JAVÍTÓKULCS (BAREM) FELTÖLTÉSE (külön tartható, ellenőrizhető)
 // ==========================
@@ -346,6 +432,7 @@ export const approveImport = async (req, res) => {
                 && Array.isArray(q.options) && q.options.filter(o => o && typeof o.text === 'string' && o.text.trim()).length >= 2)
             .map(q => ({
                 text: q.text.trim(),
+                explanation: typeof q.explanation === 'string' && q.explanation.trim() ? q.explanation.trim() : null,
                 options: q.options.filter(o => o && typeof o.text === 'string' && o.text.trim())
                     .map(o => ({ text: o.text.trim(), isCorrect: o.isCorrect === true })),
                 topicIds: Array.isArray(q.topicIds) ? [...new Set(q.topicIds.map(Number))] : [],
@@ -396,7 +483,7 @@ export const approveImport = async (req, res) => {
                         categoryId,
                         questionText: q.text,
                         imageUrl: null,
-                        explanation: null,
+                        explanation: q.explanation || null,
                         answerType: correctCount > 1 ? 'MULTIPLE' : 'SINGLE',
                         difficulty: 1,
                         answerCount: correctCount > 0 ? correctCount : 1,
@@ -429,6 +516,14 @@ export const approveImport = async (req, res) => {
                     points: 1,
                 });
                 order++;
+            }
+
+            if (rec.scanImportId) {
+                await tx.update(testScanImports).set({
+                    testId: tid,
+                    status: 'IMPORTED',
+                    importedAt: new Date(),
+                }).where(eq(testScanImports.id, rec.scanImportId));
             }
 
             return tid;

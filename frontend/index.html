@@ -10,43 +10,108 @@
     <div class="auth-container">
         <div class="auth-card">
             <h1>PassMed</h1>
-            <p class="subtitle">Orvosi tesztelő platform</p>
+            <p class="subtitle">Orvosi felkészítő és tesztelő platform</p>
 
             <div id="alert" class="alert"></div>
 
-            <!-- Bejelentkezési űrlap -->
-            <form id="loginForm">
+            <!-- 1. DIÁK BELÉPÉS ÉS REGISZTRÁCIÓ (ALAPÉRTELMEZETT) -->
+            <div id="studentAuthPane">
+                <form id="loginForm">
+                    <div class="form-group">
+                        <label for="loginEmail">Email</label>
+                        <input type="email" id="loginEmail" placeholder="diak@passmed.hu" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="loginJelszo">Jelszó</label>
+                        <input type="password" id="loginJelszo" placeholder="••••••••" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Bejelentkezés</button>
+                </form>
+
+                <button id="showRegister" type="button" class="btn btn-secondary">Új diák regisztráció</button>
+
+                <form id="registerForm" class="hidden mt-20">
+                    <div class="form-group">
+                        <label for="regNev">Teljes név</label>
+                        <input type="text" id="regNev" placeholder="Minta Mária" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="regEmail">Email</label>
+                        <input type="email" id="regEmail" placeholder="name@example.com" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="regJelszo">Jelszó</label>
+                        <input type="password" id="regJelszo" placeholder="••••••••" minlength="6" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Regisztráció</button>
+                </form>
+
+                <button id="showLogin" type="button" class="btn btn-secondary hidden">Vissza a bejelentkezéshez</button>
+
+                <div class="auth-alt-footer">
+                    <button type="button" id="showOtherAuthBtn" class="auth-alt-btn">
+                        Egyéb bejelentkezés
+                        <span aria-hidden="true">→</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 2. TANÁR BELÉPÉS (JELSZÓ NÉLKÜL: EMAIL + EGYSZERI KÓD) -->
+            <div id="teacherAuthPane" class="hidden">
+                <div class="auth-pane-head">
+                    <span class="auth-pane-title">Tanári bejelentkezés</span>
+                    <button type="button" id="backToStudentBtn" class="auth-back-link">← Diák belépés</button>
+                </div>
+                <p class="auth-hint">Tanári belépéshez nincs szükség jelszóra. Add meg az admin által felvett tanári e-mail-címedet, és küldünk egy 6 jegyű belépési kódot.</p>
+
+                <form id="teacherRequestCodeForm">
+                    <div class="form-group">
+                        <label for="teacherEmail">Tanári email</label>
+                        <input type="email" id="teacherEmail" placeholder="tanar@passmed.hu" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary" id="sendTeacherCodeBtn">Belépési kód küldése</button>
+                </form>
+
+                <div id="teacherDevCodeBox" class="dev-code-box hidden"></div>
+
+                <form id="teacherVerifyCodeForm" class="hidden mt-20">
+                    <div class="form-group">
+                        <label for="teacherCode">6 jegyű belépési kód</label>
+                        <input type="text" id="teacherCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Bejelentkezés kóddal</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Diszkrét Admin ikon a jobb alsó sarokban (csak az Egyéb bejelentkezés nézetben látszik) -->
+    <button type="button" id="adminTriggerBtn" class="admin-corner-btn hidden" title="Adminisztráció" aria-label="Admin bejelentkezés">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="16" height="16" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+    </button>
+
+    <!-- 3. ADMIN BELÉPÉS MODÁL -->
+    <div id="adminAuthModal" class="auth-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
+        <div class="auth-modal-card">
+            <div class="auth-modal-head">
+                <h2 id="adminModalTitle">Admin bejelentkezés</h2>
+                <button type="button" id="closeAdminModalBtn" class="auth-modal-close" aria-label="Bezárás">&times;</button>
+            </div>
+            <p class="auth-hint">Adminisztrátori belépés a tanárok és a rendszer kezeléséhez.</p>
+            <div id="adminAlert" class="alert"></div>
+            <form id="adminLoginForm">
                 <div class="form-group">
-                    <label for="loginEmail">Email</label>
-                    <input type="email" id="loginEmail" placeholder="name@example.com" required>
+                    <label for="adminEmail">Admin email</label>
+                    <input type="email" id="adminEmail" placeholder="admin@passmed.hu" required>
                 </div>
                 <div class="form-group">
-                    <label for="loginJelszo">Jelszó</label>
-                    <input type="password" id="loginJelszo" placeholder="••••••••" required>
+                    <label for="adminPassword">Jelszó</label>
+                    <input type="password" id="adminPassword" placeholder="••••••••" required>
                 </div>
-                <button type="submit" class="btn btn-primary">Bejelentkezés</button>
+                <button type="submit" class="btn btn-primary">Belépés</button>
             </form>
-
-            <button id="showRegister" class="btn btn-secondary">Regisztráció</button>
-
-            <!-- Regisztrációs űrlap (rejtett) -->
-            <form id="registerForm" class="hidden mt-20">
-                <div class="form-group">
-                    <label for="regNev">Teljes név</label>
-                    <input type="text" id="regNev" placeholder="Minta Mária" required>
-                </div>
-                <div class="form-group">
-                    <label for="regEmail">Email</label>
-                    <input type="email" id="regEmail" placeholder="name@example.com" required>
-                </div>
-                <div class="form-group">
-                    <label for="regJelszo">Jelszó</label>
-                    <input type="password" id="regJelszo" placeholder="••••••••" minlength="6" required>
-                </div>
-                <button type="submit" class="btn btn-primary">Regisztráció</button>
-            </form>
-
-            <button id="showLogin" class="btn btn-secondary hidden">Vissza a bejelentkezéshez</button>
         </div>
     </div>
 

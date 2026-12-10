@@ -6,6 +6,7 @@ import express from 'express';
 import {
     fileUpload,
     uploadTest,
+    uploadScanTest,
     uploadAnswerKey,
     approveImport,
     getImportPreview,
@@ -17,8 +18,11 @@ const router = express.Router();
 // Minden import-művelet csak tanár/admin számára érhető el
 router.use(authenticate, authorize('TEACHER', 'ADMIN'));
 
-// Teszt feltöltése + elemzés
+// Teszt feltöltése + elemzés (docx / pdf)
 router.post('/', fileUpload.single('file'), uploadTest);
+
+// Kép alapú tesztlap feltöltés + feldolgozás (test_scan_imports)
+router.post('/scan', fileUpload.single('file'), uploadScanTest);
 
 // Előnézet lekérése token alapján
 router.get('/:token', getImportPreview);

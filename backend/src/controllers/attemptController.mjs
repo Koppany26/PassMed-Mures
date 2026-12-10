@@ -1,8 +1,8 @@
 /* 
 Teszt kitöltések és eredmények kezelése
 */
-import { eq, and, desc, gte } from 'drizzle-orm';
-import { db } from '../db_drizzle/index.ts';
+import { eq, and, desc, asc, lte } from 'drizzle-orm';
+import { db } from '../db_drizzle/index.js';
 import {
     tests,
     testQuestions,
@@ -14,78 +14,111 @@ import {
 } from '../db_drizzle/tests.js';
 import { groups, groupMembers } from '../db_drizzle/users.js';
 import { questions, options } from '../db_drizzle/questions.js';
+import { canStudentAccessTest } from './testsController.mjs';
 
-// --- TESZT KITÖLTÉSÉNEK INDÍTÁSA (STUDENT) ---
+const VALID_PROCTOR_EVENTS = ['TAB_SWITCH', 'WINDOW_BLUR', 'FULLSCREEN_EXIT', 'COPY_PASTE', 'OTHER'];
+
+// --- TESZT KITÖLTÉSÉNEK INDÍTÁSA VAGY FOLYTATÁSA (STUDENT) ---
 export const startAttempt = async (req, res) => {
     try {
-        const { id } = req.params; // teszt id
+        const testId = Number(req.params.id);
         const studentId = req.user.id;
+        if (!Number.isInteger(testId) || testId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen tesztazonosító.' });
+        }
 
-        // Teszt létezik-e?
-        const foundTests = await db.select().from(tests).where(eq(tests.id, Number(id))).limit(1);
+        // Teszt létezik-e és elérhető-e a diák számára?
+        const foundTests = await db.select().from(tests).where(eq(tests.id, testId)).limit(1);
         if (foundTests.length === 0) {
             return res.status(404).json({ success: false, message: 'Teszt nem található.' });
         }
-        if (foundTests[0].studentOwnerId !== null
-            && foundTests[0].studentOwnerId !== studentId) {
-            return res.status(403).json({ success: false, message: 'Ez a saját gyakorló teszt másik diákhoz tartozik.' });
-        }
-        if (foundTests[0].teacherId !== null) {
-            const assignment = await db.select({ testId: testAssignments.testId })
-                .from(testAssignments)
-                .innerJoin(groupMembers, eq(testAssignments.groupId, groupMembers.groupId))
-                .where(and(
-                    eq(testAssignments.testId, Number(id)),
-                    eq(groupMembers.studentId, studentId),
-                )).limit(1);
-            if (assignment.length === 0) {
-                return res.status(403).json({ success: false, message: 'Ezt a tesztet a tanár még nem osztotta meg a csoportoddal.' });
-            }
+        const access = await canStudentAccessTest(foundTests[0], studentId);
+        if (!access.allowed) {
+            return res.status(403).json({ success: false, message: 'Ezt a tesztet a tanár nem osztotta meg a csoportoddal.' });
         }
 
-        // Van-e már folyamatban lévő kitöltése a diáknak ehhez a teszthez?
+        // Ha már van folyamatban lévő online kitöltése, visszaadjuk folytatásra (ne zárja ki a diákot)
         const existing = await db.select().from(attempts)
             .where(and(
                 eq(attempts.studentId, studentId),
-                eq(attempts.testId, Number(id)),
-                eq(attempts.status, 'IN_PROGRESS')
+                eq(attempts.testId, testId),
+                eq(attempts.status, 'IN_PROGRESS'),
+                eq(attempts.mode, 'ONLINE'),
             ))
             .limit(1);
 
         if (existing.length > 0) {
-            return res.status(400).json({ success: false, message: 'Már van folyamatban lévő kitöltésed ehhez a teszthez.', attempt: existing[0] });
+            return res.status(200).json({
+                success: true,
+                resumed: true,
+                message: 'Folyamatban lévő kitöltés folytatása.',
+                attempt: existing[0],
+            });
         }
 
         // Új kitöltés létrehozása
-        const sharedWithStudent = await db.select({ testId: testAssignments.testId })
-            .from(testAssignments)
-            .innerJoin(groupMembers, eq(testAssignments.groupId, groupMembers.groupId))
-            .where(and(
-                eq(testAssignments.testId, Number(id)),
-                eq(groupMembers.studentId, studentId),
-            )).limit(1);
+        // A tanár csak akkor láthatja, ha a teszt meg van osztva a diák egy csoportjával (isGroupShared === true)
         const newAttempt = await db.insert(attempts).values({
             studentId,
-            testId: Number(id),
-            isPrivate: sharedWithStudent.length === 0,
+            testId,
+            mode: 'ONLINE',
+            isPrivate: !access.isGroupShared,
         }).returning();
 
-        return res.status(201).json({ success: true, message: 'Kitöltés elindítva!', attempt: newAttempt[0] });
+        return res.status(201).json({
+            success: true,
+            resumed: false,
+            message: 'Kitöltés elindítva!',
+            attempt: newAttempt[0],
+        });
     } catch (error) {
         console.error('Kitöltés indítási hiba:', error);
         return res.status(500).json({ success: false, message: 'Szerverhiba történt.' });
     }
 };
 
+// --- FOLYAMATBAN LÉVŐ KITÖLTÉS MEGSZAKÍTÁSA (STUDENT) ---
+export const abandonAttempt = async (req, res) => {
+    try {
+        const attemptId = Number(req.params.id);
+        if (!Number.isInteger(attemptId) || attemptId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen kitöltés-azonosító.' });
+        }
+        const found = await db.select().from(attempts).where(eq(attempts.id, attemptId)).limit(1);
+        if (found.length === 0) {
+            return res.status(404).json({ success: false, message: 'Kitöltés nem található.' });
+        }
+        if (found[0].studentId !== req.user.id) {
+            return res.status(403).json({ success: false, message: 'Ez a kitöltés nem a te kitöltésed.' });
+        }
+        if (found[0].status !== 'IN_PROGRESS') {
+            return res.status(400).json({ success: false, message: 'Csak folyamatban lévő kitöltés szakítható meg.' });
+        }
+
+        const updated = await db.update(attempts)
+            .set({ status: 'ABANDONED', completedAt: new Date() })
+            .where(eq(attempts.id, attemptId))
+            .returning();
+
+        return res.status(200).json({ success: true, message: 'Kitöltés megszakítva.', attempt: updated[0] });
+    } catch (error) {
+        console.error('Kitöltés megszakítási hiba:', error);
+        return res.status(500).json({ success: false, message: 'A kitöltés megszakítása nem sikerült.' });
+    }
+};
+
 // --- KITÖLTÉS BEADÁSA ÉS AUTOMATIKUS JAVÍTÁS (STUDENT) ---
 export const submitAttempt = async (req, res) => {
     try {
-        const { id } = req.params; // attempt id
-        const { answers: submittedAnswers } = req.body; // [{ questionId, optionIds: [1,2] }]
+        const attemptId = Number(req.params.id);
+        const { answers: submittedAnswers } = req.body || {}; // [{ questionId, optionIds: [1,2] }]
         const studentId = req.user.id;
 
-        // Kitöltés létezik-e és a diákhoz tartozik-e?
-        const foundAttempts = await db.select().from(attempts).where(eq(attempts.id, Number(id))).limit(1);
+        if (!Number.isInteger(attemptId) || attemptId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen kitöltés-azonosító.' });
+        }
+
+        const foundAttempts = await db.select().from(attempts).where(eq(attempts.id, attemptId)).limit(1);
         if (foundAttempts.length === 0) {
             return res.status(404).json({ success: false, message: 'Kitöltés nem található.' });
         }
@@ -100,16 +133,19 @@ export const submitAttempt = async (req, res) => {
         if (attempt.status === 'COMPLETED') {
             return res.status(400).json({ success: false, message: 'Ez a kitöltés már be van fejezve.' });
         }
+        if (attempt.status === 'ABANDONED') {
+            return res.status(400).json({ success: false, message: 'Ez a kitöltés már meg lett szakítva.' });
+        }
 
         if (!submittedAnswers || !Array.isArray(submittedAnswers)) {
             return res.status(400).json({ success: false, message: 'Az answers mező kötelező és tömbnek kell lennie.' });
         }
 
-        // Teszt kérdéseinek betöltése pontszámokkal
+        // Teszt kérdéseinek betöltése pontszámokkal és sorrenddel
         const tqList = await db.select().from(testQuestions)
-            .where(eq(testQuestions.testId, attempt.testId));
+            .where(eq(testQuestions.testId, attempt.testId))
+            .orderBy(asc(testQuestions.order));
 
-        let totalScore = 0;
         const maxScore = tqList.reduce((total, tq) => total + (tq.points || 1), 0);
         const pointsByQuestion = new Map(tqList.map(tq => [tq.questionId, tq.points || 1]));
         const submittedByQuestion = new Map();
@@ -123,33 +159,34 @@ export const submitAttempt = async (req, res) => {
             }
             submittedByQuestion.set(questionId, [...new Set(answer.optionIds.map(Number))]);
         }
+
+        // Előzetes validáció és pontozás mielőtt bármit kiírunk az adatbázisba
+        let totalScore = 0;
+        const preparedRecords = [];
         const feedback = [];
 
-        // Válaszok feldolgozása
         for (const tq of tqList) {
             const questionId = tq.questionId;
             const optionIds = submittedByQuestion.get(questionId) || [];
 
-            // Kérdés betöltése
             const qList = await db.select().from(questions).where(eq(questions.id, questionId)).limit(1);
             if (qList.length === 0) continue;
             const question = qList[0];
 
-            // Helyes opciók betöltése
-            const correctOpts = await db.select().from(options)
-                .where(and(eq(options.questionId, question.id), eq(options.isCorrect, true)));
+            const allOpts = await db.select().from(options)
+                .where(eq(options.questionId, question.id))
+                .orderBy(asc(options.order));
+            const validOptionIds = new Set(allOpts.map(option => option.id));
 
-            const correctIds = correctOpts.map(o => o.id).sort();
             const submittedIds = [...new Set(optionIds)].sort((a, b) => a - b);
-            const validOptionIds = new Set((await db.select({ id: options.id }).from(options)
-                .where(eq(options.questionId, question.id))).map(option => option.id));
             if (submittedIds.some(optionId => !Number.isInteger(optionId) || !validOptionIds.has(optionId))) {
                 return res.status(400).json({ success: false, message: 'A válaszlehetőség nem tartozik ehhez a kérdéshez.' });
             }
 
+            const correctOpts = allOpts.filter(o => o.isCorrect);
+            const correctIds = correctOpts.map(o => o.id).sort((a, b) => a - b);
             const questionPoints = pointsByQuestion.get(question.id) || 1;
 
-            // Pontozás: minden helyes opciót eltalált, és nincs rossz opció
             const isCorrect = correctIds.length > 0
                 && correctIds.length === submittedIds.length
                 && correctIds.every((val, idx) => val === submittedIds[idx]);
@@ -157,45 +194,62 @@ export const submitAttempt = async (req, res) => {
             if (isCorrect) {
                 totalScore += questionPoints;
             }
+
+            const selectedOpts = allOpts.filter(o => submittedIds.includes(o.id));
             feedback.push({
                 questionId: question.id,
                 questionText: question.questionText,
                 isCorrect,
                 explanation: question.explanation,
+                selectedOptions: selectedOpts.map(option => option.optionText),
                 correctOptions: correctOpts.map(option => option.optionText),
             });
 
-            const newAnswer = await db.insert(studentAnswers).values({
-                attemptId: attempt.id,
+            preparedRecords.push({
                 questionId: question.id,
                 isCorrect,
-            }).returning();
-
-            for (const optionId of optionIds) {
-                await db.insert(studentAnswerOptions).values({
-                    studentAnswerId: newAnswer[0].id,
-                    optionId,
-                });
-            }
+                optionIds: submittedIds,
+            });
         }
 
-        // Kitöltés befejezése
-        const updated = await db.update(attempts)
-            .set({
-                status: 'COMPLETED',
-                completedAt: new Date(),
-                totalScore,
-            })
-            .where(eq(attempts.id, attempt.id))
-            .returning();
+        const now = new Date();
+        const updatedAttempt = await db.transaction(async (tx) => {
+            await tx.delete(studentAnswers).where(eq(studentAnswers.attemptId, attempt.id));
+
+            for (const rec of preparedRecords) {
+                const newAnswer = await tx.insert(studentAnswers).values({
+                    attemptId: attempt.id,
+                    questionId: rec.questionId,
+                    isCorrect: rec.isCorrect,
+                }).returning();
+
+                if (rec.optionIds.length > 0) {
+                    await tx.insert(studentAnswerOptions).values(rec.optionIds.map(optionId => ({
+                        studentAnswerId: newAnswer[0].id,
+                        optionId,
+                    })));
+                }
+            }
+
+            const updated = await tx.update(attempts)
+                .set({
+                    status: 'COMPLETED',
+                    completedAt: now,
+                    submittedAt: now,
+                    totalScore,
+                })
+                .where(eq(attempts.id, attempt.id))
+                .returning();
+            return updated[0];
+        });
 
         return res.status(200).json({
             success: true,
             message: 'Kitöltés beadva és kijavítva!',
-            attempt: updated[0],
+            attempt: updatedAttempt,
             totalScore,
             maxScore,
-            feedback: test.testType === 'PRACTICE' ? feedback : undefined,
+            feedback: test?.testType === 'PRACTICE' ? feedback : undefined,
         });
     } catch (error) {
         console.error('Kitöltés beadási hiba:', error);
@@ -207,8 +261,9 @@ export const logProctorEvent = async (req, res) => {
     try {
         const attemptId = Number(req.params.id);
         const eventType = req.body?.eventType;
+        const metadata = req.body?.metadata;
         if (!Number.isInteger(attemptId) || attemptId < 1
-            || !['TAB_SWITCH', 'WINDOW_BLUR', 'FULLSCREEN_EXIT'].includes(eventType)) {
+            || !VALID_PROCTOR_EVENTS.includes(eventType)) {
             return res.status(400).json({ success: false, message: 'Érvénytelen felügyeleti esemény.' });
         }
         const attemptRows = await db.select().from(attempts)
@@ -231,7 +286,15 @@ export const logProctorEvent = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Ehhez a teszthez nem tartozik laphagyás-naplózás.' });
         }
 
-        await db.insert(proctorEvents).values({ attemptId, eventType });
+        const serializedMetadata = metadata === undefined || metadata === null
+            ? null
+            : (typeof metadata === 'string' ? metadata.slice(0, 500) : JSON.stringify(metadata).slice(0, 500));
+
+        await db.insert(proctorEvents).values({
+            attemptId,
+            eventType,
+            metadata: serializedMetadata,
+        });
         return res.status(201).json({ success: true });
     } catch (error) {
         console.error('Felügyeleti esemény mentési hiba:', error);
@@ -242,17 +305,20 @@ export const logProctorEvent = async (req, res) => {
 // --- KITÖLTÉS RÉSZLETEI (eredménnyel) ---
 export const getAttemptById = async (req, res) => {
     try {
-        const { id } = req.params;
+        const attemptId = Number(req.params.id);
         const userId = req.user.id;
         const userRole = req.user.role;
 
-        const foundAttempts = await db.select().from(attempts).where(eq(attempts.id, Number(id))).limit(1);
+        if (!Number.isInteger(attemptId) || attemptId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen kitöltés-azonosító.' });
+        }
+
+        const foundAttempts = await db.select().from(attempts).where(eq(attempts.id, attemptId)).limit(1);
         if (foundAttempts.length === 0) {
             return res.status(404).json({ success: false, message: 'Kitöltés nem található.' });
         }
         const attempt = foundAttempts[0];
 
-        // Csak a saját kitöltését nézheti meg a diák, vagy tanár/admin bármelyiket
         if (userRole === 'STUDENT' && attempt.studentId !== userId) {
             return res.status(403).json({ success: false, message: 'Ez a kitöltés nem a te kitöltésed.' });
         }
@@ -268,52 +334,64 @@ export const getAttemptById = async (req, res) => {
                     eq(testAssignments.testId, attempt.testId),
                     eq(groups.teacherId, userId),
                     eq(groupMembers.studentId, attempt.studentId),
-                    gte(attempts.startedAt, testAssignments.createdAt),
-                    gte(attempts.startedAt, groupMembers.joinedAt),
+                    lte(testAssignments.createdAt, attempt.startedAt),
+                    lte(groupMembers.joinedAt, attempt.startedAt),
                 )).limit(1);
             if (sharedAttempt.length === 0) {
                 return res.status(403).json({ success: false, message: 'Csak saját csoportban megosztott teszt kitöltéseit nézheted meg.' });
             }
         }
 
-        // Teszt adatai
         const foundTests = await db.select().from(tests).where(eq(tests.id, attempt.testId)).limit(1);
         const test = foundTests[0];
+        const canSeeCorrectAnswers = userRole !== 'STUDENT'
+            || (attempt.status === 'COMPLETED' && test?.testType === 'PRACTICE');
 
-        // Válaszok betöltése
         const answers = await db.select().from(studentAnswers).where(eq(studentAnswers.attemptId, attempt.id));
 
-        // Részletes válaszok opciókkal
         const detailedAnswers = [];
         for (const ans of answers) {
             const qList = await db.select().from(questions).where(eq(questions.id, ans.questionId)).limit(1);
             if (qList.length === 0) continue;
             const question = qList[0];
 
-            const selectedOpts = await db.select().from(studentAnswerOptions)
+            const selectedOpts = await db.select({
+                optionId: studentAnswerOptions.optionId,
+                optionText: options.optionText,
+            }).from(studentAnswerOptions)
+                .innerJoin(options, eq(studentAnswerOptions.optionId, options.id))
                 .where(eq(studentAnswerOptions.studentAnswerId, ans.id));
 
-            const selectedOptionIds = selectedOpts.map(so => so.optionId);
+            const selectedOptionIds = selectedOpts.map(so => so.optionId).sort((a, b) => a - b);
 
-            // Helyes opciók (tanár/admin láthatja)
             const correctOpts = await db.select().from(options)
                 .where(and(eq(options.questionId, question.id), eq(options.isCorrect, true)));
+            const correctOptionIds = correctOpts.map(o => o.id).sort((a, b) => a - b);
 
-            const correctOptionIds = correctOpts.map(o => o.id);
-
-            detailedAnswers.push({
+            const item = {
                 questionId: question.id,
                 questionText: question.questionText,
                 selectedOptionIds,
-                correctOptionIds,
-                isCorrect: selectedOptionIds.length === correctOptionIds.length &&
-                    [...selectedOptionIds].sort().every((val, idx) => val === [...correctOptionIds].sort()[idx]),
-            });
+                selectedOptions: selectedOpts.map(so => so.optionText),
+                isCorrect: ans.isCorrect,
+            };
+            if (canSeeCorrectAnswers) {
+                item.correctOptionIds = correctOptionIds;
+                item.correctOptions = correctOpts.map(o => o.optionText);
+                item.explanation = question.explanation;
+            }
+            detailedAnswers.push(item);
         }
+
+        const events = userRole !== 'STUDENT'
+            ? await db.select().from(proctorEvents)
+                .where(eq(proctorEvents.attemptId, attempt.id))
+                .orderBy(asc(proctorEvents.occurredAt))
+            : undefined;
 
         return res.status(200).json({
             success: true,
-            attempt: { ...attempt, test, answers: detailedAnswers }
+            attempt: { ...attempt, test, answers: detailedAnswers, proctorEvents: events }
         });
     } catch (error) {
         console.error('Kitöltés részlet hiba:', error);
@@ -330,13 +408,18 @@ export const getMyAttempts = async (req, res) => {
             .where(eq(attempts.studentId, studentId))
             .orderBy(desc(attempts.startedAt));
 
-        // Teszt címek hozzáadása
         const detailed = [];
         for (const att of result) {
             const foundTests = await db.select().from(tests).where(eq(tests.id, att.testId)).limit(1);
+            const tqRows = await db.select({ points: testQuestions.points })
+                .from(testQuestions)
+                .where(eq(testQuestions.testId, att.testId));
+            const maxScore = tqRows.reduce((sum, row) => sum + (row.points || 1), 0);
             detailed.push({
                 ...att,
                 testTitle: foundTests.length > 0 ? foundTests[0].title : 'Ismeretlen teszt',
+                testType: foundTests.length > 0 ? foundTests[0].testType : 'PRACTICE',
+                maxScore,
             });
         }
 

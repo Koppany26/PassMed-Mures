@@ -1,10 +1,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '../db_drizzle/index.js';
 import { courseMaterials } from '../db_drizzle/tests.js';
 import { topics } from '../db_drizzle/questions.js';
 import { users } from '../db_drizzle/users.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const UPLOAD_DIR = path.join(__dirname, '../../uploads');
 
 const materialTypesByExtension = new Map([
     ['.ppt', 'PPT'],
@@ -101,5 +106,31 @@ export const uploadTopicMaterial = async (req, res) => {
         await removeUploadedFile(uploadedPath);
         console.error('Tananyag feltöltési hiba:', error);
         return res.status(500).json({ success: false, message: 'A tananyag feltöltése nem sikerült.' });
+    }
+};
+
+export const deleteTopicMaterial = async (req, res) => {
+    try {
+        const materialId = Number(req.params.id);
+        if (!Number.isInteger(materialId) || materialId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen tananyag-azonosító.' });
+        }
+        const existing = await db.select().from(courseMaterials)
+            .where(eq(courseMaterials.id, materialId)).limit(1);
+        if (existing.length === 0) {
+            return res.status(404).json({ success: false, message: 'A tananyag nem található.' });
+        }
+        if (req.user.role !== 'ADMIN' && existing[0].teacherId !== req.user.id) {
+            return res.status(403).json({ success: false, message: 'Csak saját feltöltött tananyagot törölhetsz.' });
+        }
+
+        await db.delete(courseMaterials).where(eq(courseMaterials.id, materialId));
+        if (existing[0].fileUrl && existing[0].fileUrl.startsWith('/uploads/')) {
+            await removeUploadedFile(path.join(UPLOAD_DIR, path.basename(existing[0].fileUrl)));
+        }
+        return res.status(200).json({ success: true, message: 'Tananyag törölve.' });
+    } catch (error) {
+        console.error('Tananyag törlési hiba:', error);
+        return res.status(500).json({ success: false, message: 'A tananyag törlése nem sikerült.' });
     }
 };

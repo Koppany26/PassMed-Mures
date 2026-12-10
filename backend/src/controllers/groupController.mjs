@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, desc, eq, gte, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm';
 import { db } from '../db_drizzle/index.js';
 import { groups, groupMembers, invitations, users } from '../db_drizzle/users.js';
 import {
@@ -7,7 +7,9 @@ import {
     studentAnswers,
     studentAnswerOptions,
     testAssignments,
+    testQuestions,
     tests,
+    proctorEvents,
 } from '../db_drizzle/tests.js';
 import { questions, options } from '../db_drizzle/questions.js';
 
@@ -31,16 +33,57 @@ export const getMyGroups = async (req, res) => {
         if (req.user.role === 'TEACHER' || req.user.role === 'ADMIN') {
             let query = db.select().from(groups);
             if (req.user.role !== 'ADMIN') query = query.where(eq(groups.teacherId, req.user.id));
-            result = await query;
+            const ownedGroups = await query.orderBy(desc(groups.createdAt));
+
+            result = [];
+            for (const group of ownedGroups) {
+                const [members, pendingInvites, assignedTests] = await Promise.all([
+                    db.select({
+                        id: users.id,
+                        name: users.name,
+                        email: users.email,
+                        joinedAt: groupMembers.joinedAt,
+                    }).from(groupMembers)
+                        .innerJoin(users, eq(groupMembers.studentId, users.id))
+                        .where(eq(groupMembers.groupId, group.id))
+                        .orderBy(asc(users.name)),
+                    db.select({
+                        id: invitations.id,
+                        email: invitations.email,
+                        createdAt: invitations.createdAt,
+                    }).from(invitations)
+                        .where(and(
+                            eq(invitations.groupId, group.id),
+                            eq(invitations.status, 'PENDING'),
+                        )).orderBy(desc(invitations.createdAt)),
+                    db.select({
+                        testId: tests.id,
+                        title: tests.title,
+                        testType: tests.testType,
+                        assignedAt: testAssignments.createdAt,
+                    }).from(testAssignments)
+                        .innerJoin(tests, eq(testAssignments.testId, tests.id))
+                        .where(eq(testAssignments.groupId, group.id))
+                        .orderBy(desc(testAssignments.createdAt)),
+                ]);
+                result.push({
+                    ...group,
+                    members,
+                    pendingInvitations: pendingInvites,
+                    assignedTests,
+                });
+            }
         } else {
             result = await db.select({
                 id: groups.id,
                 name: groups.name,
                 teacherId: groups.teacherId,
+                teacherName: users.name,
                 joinCode: groups.joinCode,
                 createdAt: groups.createdAt,
             }).from(groupMembers)
                 .innerJoin(groups, eq(groupMembers.groupId, groups.id))
+                .leftJoin(users, eq(groups.teacherId, users.id))
                 .where(eq(groupMembers.studentId, req.user.id));
         }
         return res.status(200).json({ success: true, groups: result });
@@ -91,6 +134,30 @@ export const deleteGroup = async (req, res) => {
     }
 };
 
+export const removeGroupMember = async (req, res) => {
+    try {
+        const groupId = Number(req.params.groupId);
+        const studentId = Number(req.params.studentId);
+        if (!Number.isInteger(groupId) || groupId < 1 || !Number.isInteger(studentId) || studentId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen csoport- vagy diákazonosító.' });
+        }
+        const group = req.user.role === 'ADMIN'
+            ? (await db.select({ id: groups.id }).from(groups).where(eq(groups.id, groupId)).limit(1))[0]
+            : await findOwnedGroup(groupId, req.user.id);
+        if (!group) {
+            return res.status(404).json({ success: false, message: 'A csoport nem található.' });
+        }
+        await db.delete(groupMembers).where(and(
+            eq(groupMembers.groupId, groupId),
+            eq(groupMembers.studentId, studentId),
+        ));
+        return res.status(200).json({ success: true, message: 'Diák eltávolítva a csoportból.' });
+    } catch (error) {
+        console.error('Csoporttag eltávolítási hiba:', error);
+        return res.status(500).json({ success: false, message: 'A diák eltávolítása nem sikerült.' });
+    }
+};
+
 export const inviteToGroup = async (req, res) => {
     try {
         const groupId = Number(req.params.groupId);
@@ -111,7 +178,12 @@ export const inviteToGroup = async (req, res) => {
             if (existing[0].status === 'PENDING') {
                 return res.status(200).json({ success: true, message: 'Ehhez a csoporthoz már van függő meghívó erre az e-mail-címre.' });
             }
-            return res.status(409).json({ success: false, message: 'Ezzel az e-mail-címmel már van meghívási előzmény.' });
+            if (existing[0].status === 'DECLINED') {
+                await db.update(invitations).set({ status: 'PENDING', acceptedAt: null })
+                    .where(eq(invitations.id, existing[0].id));
+                return res.status(200).json({ success: true, message: 'Meghívó újra elküldve.' });
+            }
+            return res.status(409).json({ success: false, message: 'Ez a diák már elfogadta a meghívást ehhez a csoporthoz.' });
         }
 
         await db.insert(invitations).values({ groupId, email });
@@ -253,6 +325,30 @@ export const assignTestToGroup = async (req, res) => {
     }
 };
 
+export const unassignTestFromGroup = async (req, res) => {
+    try {
+        const groupId = Number(req.params.groupId);
+        const testId = Number(req.params.testId);
+        if (!Number.isInteger(groupId) || groupId < 1 || !Number.isInteger(testId) || testId < 1) {
+            return res.status(400).json({ success: false, message: 'Érvénytelen csoport- vagy tesztazonosító.' });
+        }
+        const group = req.user.role === 'ADMIN'
+            ? (await db.select({ id: groups.id }).from(groups).where(eq(groups.id, groupId)).limit(1))[0]
+            : await findOwnedGroup(groupId, req.user.id);
+        if (!group) {
+            return res.status(404).json({ success: false, message: 'A csoport nem található.' });
+        }
+        await db.delete(testAssignments).where(and(
+            eq(testAssignments.groupId, groupId),
+            eq(testAssignments.testId, testId),
+        ));
+        return res.status(200).json({ success: true, message: 'Teszt megosztása visszavonva.' });
+    } catch (error) {
+        console.error('Teszt megosztás visszavonási hiba:', error);
+        return res.status(500).json({ success: false, message: 'A megosztás visszavonása nem sikerült.' });
+    }
+};
+
 export const getGroupAttempts = async (req, res) => {
     try {
         const groupId = Number(req.params.groupId);
@@ -282,8 +378,10 @@ export const getGroupAttempts = async (req, res) => {
             completedAt: attempts.completedAt,
             totalScore: attempts.totalScore,
             status: attempts.status,
+            mode: attempts.mode,
             studentName: users.name,
             testTitle: tests.title,
+            testType: tests.testType,
         }).from(attempts)
             .innerJoin(users, eq(attempts.studentId, users.id))
             .innerJoin(tests, eq(attempts.testId, tests.id))
@@ -302,10 +400,20 @@ export const getGroupAttempts = async (req, res) => {
                 gte(attempts.startedAt, testAssignments.createdAt),
                 gte(attempts.startedAt, groupMembers.joinedAt),
             )).orderBy(desc(attempts.startedAt));
+
         const detailed = [];
         for (const attempt of result) {
-            const answers = await db.select().from(studentAnswers)
-                .where(eq(studentAnswers.attemptId, attempt.id));
+            const [answers, events, tqRows] = await Promise.all([
+                db.select().from(studentAnswers).where(eq(studentAnswers.attemptId, attempt.id)),
+                db.select().from(proctorEvents)
+                    .where(eq(proctorEvents.attemptId, attempt.id))
+                    .orderBy(asc(proctorEvents.occurredAt)),
+                db.select({ points: testQuestions.points })
+                    .from(testQuestions)
+                    .where(eq(testQuestions.testId, attempt.testId)),
+            ]);
+            const maxScore = tqRows.reduce((sum, row) => sum + (row.points || 1), 0);
+
             const answerDetails = [];
             for (const answer of answers) {
                 const question = await db.select({
@@ -329,11 +437,17 @@ export const getGroupAttempts = async (req, res) => {
                 answerDetails.push({
                     questionId: question[0].id,
                     questionText: question[0].questionText,
+                    isCorrect: answer.isCorrect,
                     selectedOptions: selected,
                     correctOptions: correct,
                 });
             }
-            detailed.push({ ...attempt, answers: answerDetails });
+            detailed.push({
+                ...attempt,
+                maxScore,
+                answers: answerDetails,
+                proctorEvents: events,
+            });
         }
         return res.status(200).json({ success: true, attempts: detailed });
     } catch (error) {

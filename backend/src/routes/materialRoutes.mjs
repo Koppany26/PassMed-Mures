@@ -1,5 +1,5 @@
 import express from 'express';
-import { getTopicMaterials, uploadTopicMaterial } from '../controllers/materialController.mjs';
+import { getTopicMaterials, uploadTopicMaterial, deleteTopicMaterial } from '../controllers/materialController.mjs';
 import { fileUpload } from '../controllers/importController.mjs';
 import { authenticate, authorize } from '../middleware/authMiddleware.mjs';
 
@@ -13,5 +13,6 @@ router.post(
     fileUpload.single('file'),
     uploadTopicMaterial,
 );
+router.delete('/:id', authenticate, authorize('TEACHER', 'ADMIN'), deleteTopicMaterial);
 
 export default router;

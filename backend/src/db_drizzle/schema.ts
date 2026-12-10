@@ -31,14 +31,9 @@ export const usersRelations = relations(users, ({ one, many }) => ({
     references: [groups.id],
     relationName: 'GroupMembers',
   }),
-  studentOwner: one(users, {
-    fields: [tests.studentOwnerId],
-    references: [users.id],
-    relationName: 'StudentPracticeTests',
-  }),
   ownedGroups: many(groups, { relationName: 'TeacherGroups' }),
   groupMemberships: many(groupMembers),
-  ownedTests: many(tests),
+  ownedTests: many(tests, { relationName: 'TeacherTests' }),
   studentPracticeTests: many(tests, { relationName: 'StudentPracticeTests' }),
   uploadedMaterials: many(courseMaterials, { relationName: 'MaterialUploader' }),
   attempts: many(attempts),
@@ -145,6 +140,12 @@ export const testsRelations = relations(tests, ({ one, many }) => ({
   teacher: one(users, {
     fields: [tests.teacherId],
     references: [users.id],
+    relationName: 'TeacherTests',
+  }),
+  studentOwner: one(users, {
+    fields: [tests.studentOwnerId],
+    references: [users.id],
+    relationName: 'StudentPracticeTests',
   }),
   testQuestions: many(testQuestions),
   testAssignments: many(testAssignments),

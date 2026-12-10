@@ -1,14 +1,23 @@
-node_modules
-# Keep environment variables out of version control
-.env*
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+.env.*
+
+# Build & cache
 *.tsbuildinfo
+*.log
+npm-debug.log*
 
-
-/src/generated/prisma
-
-# User-uploaded files are stored locally and must not be committed.
+# User-uploaded files (stored locally, never committed)
 backend/uploads/
 
-# Temporary files
+# Editor / agent local folders
+.kilo/
+.DS_Store
+Thumbs.db
+
+# Temporary / Microsoft Office lock files
 *.tmp
 ~$*
